@@ -6,10 +6,19 @@ Reads only the local status file /tmp/hermes_access.log
 (created by access_watch.py) and shows:
   * current status (IDLE / SSH / SMB / BOTH)
   * pulsing activity indicator while SSH or SMB is active
-  * compact event / access list (recent accesses / changed paths)
+  * compact, scrollable event / access list (recent accesses / changed
+    paths); scroll with up/down, close confirmation on any other key
 
-Quit: ESC, close window, or any controller button (mapped to keyboard
-      events by evmapy: start/select/a/b/arrows).
+The event list is stable while the tool is open: it does not clear or jump
+when the status file is re-read. New events only appear at the top while
+the cursor is on the newest event; otherwise the visible list is frozen and
+the cursor keeps its position.
+
+Close: close window, or press a controller button (mapped to keyboard
+      events by evmapy: start/select/a/b/arrows). Up/Down scroll the
+      event list; any other key shows a confirmation prompt ("Close?
+      [A] Yes / [B] No"); No is the default, and waiting 10 s without an
+      answer also cancels.
 
 Additionally (normal mode only, not with --shot):
   * Suppresses the extended sleep (system.batterysaver.extendedmode=none)
@@ -32,6 +41,9 @@ from contextlib import contextmanager, nullcontext
 
 W, H = 640, 480
 FPS = 30
+# Seconds a "Close?" confirmation prompt is shown before auto-cancelling
+# (No is the default).
+CONFIRM_TIMEOUT = 10.0
 
 STATUS_FILE   = "/tmp/hermes_access.log"
 WATCHER_PATH  = "/userdata/tools/access_watch.py"
@@ -40,6 +52,7 @@ WATCHER_PATH  = "/userdata/tools/access_watch.py"
 BG         = (14, 20, 32)
 BG_SOFT    = (21, 29, 46)
 PANEL      = (17, 25, 40)
+CURSOR_BG  = (34, 48, 80)   # distinctly lighter than PANEL (selected row)
 ACCENT     = (53, 224, 200)   # cyan / teal
 TEXT       = (232, 238, 247)
 MUTED      = (147, 160, 180)
@@ -110,6 +123,93 @@ def render_truncated(font, text, color, max_width, ellipsis="..."):
     while i > 0 and font.size(text[:i] + ellipsis)[0] > max_width:
         i -= 1
     return font.render(text[:i] + ellipsis, True, color)
+
+
+def _render_close_prompt(screen, font_title, font_label, font_foot):
+    """Renders the "Close?" confirmation prompt (A = Yes, B = No, No focused)."""
+    overlay = pygame.Surface((W, H), pygame.SRCALPHA)
+    overlay.fill((0, 0, 0, 128))
+    screen.blit(overlay, (0, 0))
+    panel_w, panel_h = 400, 160
+    px = (W - panel_w) // 2
+    py = (H - panel_h) // 2
+    pygame.draw.rect(screen, PANEL, (px, py, panel_w, panel_h), border_radius=10)
+    pygame.draw.rect(screen, ACCENT, (px, py, panel_w, panel_h), width=2, border_radius=10)
+    title = font_title.render("Close?", True, TEXT)
+    screen.blit(title, title.get_rect(center=(W // 2, py + 36)))
+    yes = font_label.render("[A] Yes", True, MUTED)
+    screen.blit(yes, yes.get_rect(center=(W // 2 - 80, py + 85)))
+    no = font_label.render("[B] No", True, ACCENT)
+    screen.blit(no, no.get_rect(center=(W // 2 + 80, py + 85)))
+    hint = font_foot.render("no answer for 10 s -> No", True, DIM)
+    screen.blit(hint, hint.get_rect(center=(W // 2, py + 125)))
+
+
+# --- Event list navigation (stable, scrollable) ------------------------
+
+def _find_cursor_index(events, cursor_key):
+    """Returns the chronological index of cursor_key in events, or -1 if the
+    event was not found (e.g. it was dropped from the ring buffer)."""
+    for i, e in enumerate(events):
+        if e == cursor_key:
+            return i
+    return -1
+
+
+def _navigate_key(events, cursor_key, direction):
+    """Returns the cursor event after navigating the list.
+
+    direction: -1 = up (towards newer events), +1 = down (towards older).
+    The cursor is clamped to the ends of the list. If cursor_key is None
+    (no event selected yet), nothing happens.
+    """
+    if not events or cursor_key is None:
+        return cursor_key
+    n = len(events)
+    idx = _find_cursor_index(events, cursor_key)
+    if idx == -1:
+        idx = n - 1
+    if direction < 0:
+        return events[idx + 1] if idx < n - 1 else cursor_key
+    return events[idx - 1] if idx > 0 else cursor_key
+
+
+def _update_event_cursor(events, prev_events, cursor_key, cursor_idx,
+                         start_display, max_lines):
+    """Updates the event list cursor and scroll position after the status
+    file was re-read. The visible list stays stable: new events only appear
+    at the top while the cursor is on the newest event, otherwise the user's
+    position is frozen.
+
+    Returns (cursor_key, cursor_idx, start_display).
+    """
+    n = len(events)
+    if n == 0:
+        return None, 0, 0
+    if cursor_key is None:
+        # First load: start on the newest event.
+        return events[-1], n - 1, 0
+    if n > len(prev_events):
+        # New event(s) arrived: only follow if the cursor was on the
+        # previous newest; otherwise freeze the visible list.
+        was_following = (cursor_key == prev_events[-1])
+        if was_following:
+            cursor_key = events[-1]
+            start_display = 0
+        else:
+            start_display = min(start_display + (n - len(prev_events)),
+                                max(0, n - max_lines))
+    cursor_idx = _find_cursor_index(events, cursor_key)
+    if cursor_idx == -1:
+        # The cursor event was dropped (ring buffer rotated).
+        return events[-1], n - 1, 0
+    cursor_display = n - 1 - cursor_idx
+    if cursor_display < start_display:
+        start_display = cursor_display
+    elif cursor_display > start_display + max_lines - 1:
+        start_display = cursor_display - (max_lines - 1)
+    start_display = max(0, min(start_display, max(0, n - max_lines)))
+    return cursor_key, cursor_idx, start_display
 
 
 # --- Suspend guard & re-nice (no sleep mode while the tool is running) ---
@@ -238,7 +338,7 @@ def main():
     PANEL_H   = 210
     LINE_H    = 22
     MAX_LINES = (PANEL_H - 12 - 8) // LINE_H
-    # Event lines: timestamp (x=56) + detail (x=DETAIL_X), the detail is
+    # Event lines: timestamp (x=56) + detail (x=DETAIL_X); the detail is
     # truncated so it does not leave the panel right edge.
     DETAIL_X   = 190
     # Panel right edge = 40 + (W - 80) = W - 40 = 600
@@ -248,6 +348,20 @@ def main():
     status, ssh_count, smb_count, events = "IDLE", 0, 0, []
     tick = 0
     running = True
+    confirming = False   # close prompt is shown
+    confirm_start = 0.0  # when the close prompt was shown
+    # Event list navigation state (stable, scrollable list).
+    #   cursor_key    -> (ts, etype, detail) of the highlighted event
+    #                     (None before the first event is known).
+    #   cursor_idx    -> chronological index of the cursor event (0 = oldest).
+    #   start_display -> display row (0 = newest) of the topmost visible
+    #                     event in the panel.
+    #   prev_events   -> events list from the previous frame (used to detect
+    #                     new events and keep the visible list stable).
+    cursor_key = None
+    cursor_idx = 0
+    start_display = 0
+    prev_events = []
 
     def _on_signal(signum, frame):
         """SIGTERM/SIGINT: clean exit (with restoring the setting)."""
@@ -273,12 +387,27 @@ def main():
                     if event.type == pygame.QUIT:
                         running = False
                     elif event.type == pygame.KEYDOWN:
-                        # Robust: any key / controller button quits the
-                        # program (evmapy maps the controller to keyboard
-                        # events).
-                        running = False
-                    elif event.type == pygame.JOYBUTTONDOWN:
-                        running = False
+                        # evmapy maps the controller to keyboard events.
+                        # Up/Down scroll the event list; any other key asks
+                        # to close the program. While the prompt is shown:
+                        # A = Yes (close), any other key = No (keep running).
+                        if confirming:
+                            if event.key == pygame.K_a:
+                                running = False
+                            else:
+                                confirming = False
+                        elif event.key == pygame.K_UP:
+                            cursor_key = _navigate_key(events, cursor_key, -1)
+                        elif event.key == pygame.K_DOWN:
+                            cursor_key = _navigate_key(events, cursor_key, 1)
+                        else:
+                            confirming = True
+                            confirm_start = time.time()
+
+                # Auto-cancel the close prompt after CONFIRM_TIMEOUT seconds
+                # (No is the default).
+                if confirming and time.time() - confirm_start > CONFIRM_TIMEOUT:
+                    confirming = False
 
                 tick += 1
 
@@ -287,6 +416,10 @@ def main():
                 if now - last_read > 0.5:
                     status, ssh_count, smb_count, events = parse_status_file(STATUS_FILE)
                     last_read = now
+                    cursor_key, cursor_idx, start_display = _update_event_cursor(
+                        events, prev_events, cursor_key, cursor_idx, start_display,
+                        MAX_LINES)
+                    prev_events = events
 
                 screen.fill(BG)
 
@@ -330,25 +463,43 @@ def main():
                 screen.blit(ssh_line, (60, 170))
                 screen.blit(smb_line, (60, 198))
 
-                # --- event list ---
+                # --- event list (stable, scrollable) ---
                 list_title = font_label.render("Recent access / changes", True, ACCENT)
                 screen.blit(list_title, (60, 222))
 
                 pygame.draw.rect(screen, PANEL, (40, PANEL_TOP, W - 80, PANEL_H),
                                  border_radius=8)
 
-                lines_to_show = list(events)[-MAX_LINES:][::-1]  # newest on top
-                for i, (ts, etype, detail) in enumerate(lines_to_show):
-                    y = PANEL_TOP + 14 + i * LINE_H
-                    color = EVENT_COLORS.get(etype, MUTED)
-                    ts_text = font_spec.render(ts, True, MUTED)
-                    detail_text = render_truncated(font_spec, detail, color, MAX_DETAIL_W)
-                    screen.blit(ts_text, (56, y))
-                    screen.blit(detail_text, (DETAIL_X, y))
+                if events:
+                    for i in range(MAX_LINES):
+                        display_row = start_display + i
+                        if display_row >= len(events):
+                            break
+                        chron_idx = len(events) - 1 - display_row
+                        ts, etype, detail = events[chron_idx]
+                        y = PANEL_TOP + 14 + i * LINE_H
+                        color = EVENT_COLORS.get(etype, MUTED)
+                        is_cursor = (display_row == len(events) - 1 - cursor_idx)
+                        if is_cursor:
+                            pygame.draw.rect(screen, CURSOR_BG, (44, y - 2,
+                                                                W - 88, LINE_H - 2),
+                                             border_radius=4)
+                            pygame.draw.rect(screen, ACCENT, (44, y - 2, 4, LINE_H - 2),
+                                             border_radius=2)
+                        ts_text = font_spec.render(ts, True, TEXT if is_cursor else MUTED)
+                        detail_text = render_truncated(font_spec, detail, color, MAX_DETAIL_W)
+                        screen.blit(ts_text, (56, y))
+                        screen.blit(detail_text, (DETAIL_X, y))
+                else:
+                    empty = font_spec.render("No events yet", True, DIM)
+                    screen.blit(empty, (60, PANEL_TOP + 30))
 
                 # Footer
-                foot = font_foot.render("Press a key / controller button to quit", True, DIM)
+                foot = font_foot.render("Up/Down: scroll events   Any other key: close", True, DIM)
                 screen.blit(foot, foot.get_rect(center=(W // 2, H - 22)))
+
+                if confirming:
+                    _render_close_prompt(screen, font_status, font_label, font_foot)
 
                 pygame.display.flip()
                 clock.tick(FPS)
