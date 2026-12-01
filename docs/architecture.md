@@ -1,124 +1,126 @@
 # Architecture
 
-Dieses Dokument beschreibt im Detail, wie das Projekt aufgebaut ist, wie Daten
-fließen und wie die Lebenszyklen der Komponenten gekoppelt sind. Ziel: Ein
-AI-Assistent (oder ein Entwickler) kann daraus den Zustand, die Verantwortung
-und die Kopplungen der Komponenten ableiten — ohne die Source-Code-Dateien
-vollständig lesen zu müssen.
+This document describes in detail how the project is structured, how data
+flows, and how the lifecycles of the components are coupled. Goal: an
+AI-assistant (or a developer) can derive the state, responsibility and
+coupling of the components — without having to read the source code files
+completely.
 
-## Komponentenübersicht
+## Component overview
 
 ```
 ┌───────────────────────────────────────────────────────────────┐
-│  Knulli-Menü (EmulationStation)                               │
-│   └─ startet:  access-view.pygame   (via ["pygame", rom])    │
+│  Knulli menu (EmulationStation)                               │
+│   └─ starts:  access-view.pygame   (via ["pygame", rom])     │
 │        └─ runpy → access_view.py                              │
-│             ├─ startet: access_watch.py (Kind-Prozess)        │
-│             │    └─ schreibt /tmp/hermes_access.log          │
-│             └─ rendert /tmp/hermes_access.log (Pygame)        │
+│             ├─ starts: access_watch.py (child process)        │
+│             │    └─ writes /tmp/hermes_access.log             │
+│             └─ renders /tmp/hermes_access.log (Pygame)        │
 └───────────────────────────────────────────────────────────────┘
 ```
 
-Drei Prozesse (maximal), zwei davon nur während die View offen sind:
+Three processes (at most), two of them only while the view is open:
 
-1. **`access_view.py`** — die Pygame-App. Läuft nur, solange die View geöffnet ist.
-   - Startet den Watcher als Kind-Prozess.
-   - Liest die Status-Datei und rendert sie.
-   - Beendet den Watcher beim eigenen Beenden.
-2. **`access_watch.py`** — der Watcher. Läuft **nur, solange die View offen ist**.
-   - Monitorisiert SSH, SMB und Dateiänderungen.
-   - Schreibt die Status-Datei fortlaufend.
-   - Beendet sich automatisch, wenn die View (Parent) stirbt.
-3. **`access-view.pygame`** — ein dünn-wrapped Launcher. Enthält keinen eigenen
-   Logik-Code, ruft nur `access_view.py` über `runpy` auf.
+1. **`access_view.py`** — the Pygame app. Runs only while the view is open.
+   - Starts the watcher as a child process.
+   - Reads the status file and renders it.
+   - Stops the watcher on its own exit.
+2. **`access_watch.py`** — the watcher. Runs **only while the view is open**.
+   - Monitors SSH, SMB and file changes.
+   - Continuously writes the status file.
+   - Exits automatically when the view (parent) dies.
+3. **`access-view.pygame`** — a thin launcher wrapper. Contains no logic
+   of its own, only calls `access_view.py` via `runpy`.
 
-## Datenfluss
+## Data flow
 
 ```
    System (ss / smbstatus / find)
             │
             ▼
-   access_watch.py  ──(schreibt)──▶  /tmp/hermes_access.log
+   access_watch.py  ──(writes)──▶  /tmp/hermes_access.log
                                         │
-                                        ▼ (liest alle 0,5 s)
+                                        ▼ (read every 0.5 s)
                                    access_view.py
                                         │
                                         ▼
-                                  Pygame-Display (640×480)
+                                  Pygame display (640×480)
 ```
 
-- **Watcher → Status-Datei:** Der Watcher berechnet den aktuellen Zustand
-  (SSH/SMB-Verbindungen, geänderte Dateien) und schreibt ihn atomar
-  (`os.replace` auf eine `.tmp`-Datei) nach `/tmp/hermes_access.log`.
-- **Status-Datei → View:** Die View liest die Datei alle 0,5 s und rendert sie.
-  Sie startet den Watcher niemals selbst direkt „für immer“ — nur als
-  Kind-Prozess mit eigener Lebensdauer.
-- **Kein direkter Prozess-Kommunikation:** Die beiden Prozesse kommunizieren
-  ausschließlich über die Datei. Dadurch sind sie robust gegenüber
-  Prozessstart-/Stopp-Reihenfolgen und es gibt keine Race-Conditions über
-  IPC.
+- **Watcher → status file:** the watcher computes the current state
+  (SSH/SMB connections, changed files) and writes it atomically
+  (`os.replace` onto a `.tmp` file) to `/tmp/hermes_access.log`.
+- **Status file → view:** the view reads the file every 0.5 s and renders
+  it. It never starts the watcher directly "forever" — only as a
+  child process with a finite lifetime.
+- **No direct process communication:** the two processes communicate
+  exclusively through the file. This makes them robust against
+  process start/stop ordering and there are no IPC race conditions.
 
-## Lebenszyklus (View-only)
+## Lifecycle (view-only)
 
-Die zentrale Designentscheidung: **Der Watcher läuft nur, solange die View offen
-ist.**
+Central design decision: **the watcher only runs while the view is open.**
 
-| Zeitpunkt | Watcher | Begründung |
+| Time | Watcher | Reason |
 |---|---|---|
-| View wird geöffnet | startet | `start_watcher()` in `access_view.py` |
-| View läuft | läuft | prüft jeden Takt, ob die View lebt |
-| View wird geschlossen (normal) | wird von der View beendet | `watcher_proc.terminate()` / `kill()` |
-| View wird gekillt (Signal) | beendet sich selbst | Parent-PID-Check im Watcher-Loop |
+| View opened | starts | `start_watcher()` in `access_view.py` |
+| View running | runs | checks every tick whether the view is alive |
+| View closed (normal) | stopped by the view | `watcher_proc.terminate()` / `kill()` |
+| View killed (signal) | exits by itself | parent PID check in the watcher loop |
 
-### Wie der Watcher den Tod der View erkennt
+### How the watcher detects the view's death
 
 ```python
-parent_pid = os.environ.get("ACCESS_WATCH_PARENT_PID")   # PID der View
+parent_pid = os.environ.get("ACCESS_WATCH_PARENT_PID")   # view PID
 ...
 while True:
     if parent_pid is not None and not _parent_alive(parent_pid):
-        break   # View ist weg → Watcher beendet sich
+        break   # view is gone → watcher exits
     ...
     time.sleep(TICK_SECONDS)
 ```
 
-`_parent_alive(pid)` verwendet `os.kill(pid, 0)`:
-- Process existiert → `True`
-- Process nicht mehr vorhanden (`ProcessLookupError`) → `False`
-- Kein Zugriff (`OSError`/`PermissionError`) → `True` (als lebendig behandeln)
+`_parent_alive(pid)` uses `os.kill(pid, 0)`:
+- Process exists → `True`
+- Process no longer present (`ProcessLookupError`) → `False`
+- No access (`OSError`/`PermissionError`) → `True` (treat as alive)
 
-> **Wichtig (Linux-Semantik):** Auf Linux wirft `os.kill(pid, 0)` genau dann
-> `ProcessLookupError`, wenn der Process nicht mehr existiert. Auf Windows
-> gilt das nicht — daher ist dieser Check nur für die Zielplattform (Linux/
-> aarch64 auf dem Knulli) valid.
+> **Important (Linux semantics):** On Linux, `os.kill(pid, 0)` raises
+> `ProcessLookupError` exactly when the process no longer exists. This is
+> not the case on Windows — therefore this check is only valid for the
+> target platform (Linux/aarch64 on the Knulli).
 
-### Timing-Hinweis
+### Timing note
 
-Der Parent-Check findet **nur am Anfang jeder Loop-Iteration** statt. Normal
-jeder Takt = 5 s. Wenn die View stirbt, während ein (langer) Datei-Scan
-(`find /userdata`, ~3,5 s, Timeout 30 s) läuft, beendet sich der Watcher erst
-bei der nächsten Iteration. In der Praxis ist das kein Problem, weil die View
-den Watcher bei normalem Beenden ohnehin direkt tötet. Der Self-Termination-
-Pfad ist nur der Fallback für den Fall, dass die View per Signal gekillt
-wird.
+The parent check only runs **at the start of every loop iteration**.
+Normally one tick = 5 s. If the view dies while a (long) file scan
+(`find /userdata`, ~3.5 s, timeout 30 s) is running, the watcher only
+exits at the next iteration. In practice this is not a problem, because
+the view kills the watcher directly on clean exit anyway. The
+self-termination path is only the fallback for the case where the view
+is killed by a signal.
 
-## Warum View-only und nicht persistent?
+## Why view-only and not persistent?
 
-- **CPU-Einsparung:** Ein persistenter Watcher läuft 24/7 (alle 5 s `ss`/`smbstatus`, alle ~30 s `find /userdata`). View-only spart diesen Dauerbetrieb.
-- **Trade-off:** Die Event-Liste ist beim Ersten Öffnen leer (Baseline wird beim Watcher-Start gesetzt). Wer Zugriffe „rückwirkend“ sehen möchte, bräuchte einen persistenten Watcher.
-- Diese Wahl wurde bewusst getroffen: weniger CPU im Alltag, akzeptierbare
-  (leere) Startliste.
+- **CPU savings:** a persistent watcher runs 24/7 (`ss`/`smbstatus` every
+  5 s, `find /userdata` every ~30 s). View-only saves this continuous
+  operation.
+- **Trade-off:** the event list is empty on first open (the baseline is
+  set when the watcher starts). Anyone who wants to see accesses
+  "retroactively" would need a persistent watcher.
+- This choice was made deliberately: less CPU in daily use, acceptable
+  (empty) start list.
 
-## Fehlerbehandlung & Robustheit
+## Error handling & robustness
 
-- **Watcher-Start fehlschlägt:** `start_watcher()` gibt `None` zurück und
-  die View läuft weiter (zeigt nur den alten/leeren Status).
-- **Status-Datei fehlt:** Die View gibt `IDLE` zurück, wenn die Datei nicht
-  lesbar ist.
-- **Unterlegene Befehle (`ss`, `smbstatus`, `find`):** laufen über eine
-  `run()`-Hilfsfunktion mit `timeout`; bei Fehler wird leer zurückgegeben.
-- **Datei-Schreiben:** atomar über `os.replace`, damit die View nie eine
-  halbschreibende Datei liest.
-- **Stale-PID:** Der Watcher wird nicht über eine PID-Datei verwaltet (das war
-  im persistenten Design der Fall). Stattdessen ist er strikt ein Kind der
-  View und hängt deren Lebensdauer ab.
+- **Watcher start fails:** `start_watcher()` returns `None` and the view
+  keeps running (only shows the stale/empty status).
+- **Status file missing:** the view returns `IDLE` when the file is not
+  readable.
+- **Underlying commands (`ss`, `smbstatus`, `find`):** run via a `run()`
+  helper with `timeout`; on failure an empty string is returned.
+- **File writing:** atomic via `os.replace`, so the view never reads a
+  half-written file.
+- **Stale PID:** the watcher is not managed via a PID file (that was the
+  case in the persistent design). Instead it is strictly a child of the
+  view and depends on its lifetime.

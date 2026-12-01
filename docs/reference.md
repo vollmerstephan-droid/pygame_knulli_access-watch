@@ -1,89 +1,92 @@
 # Reference
 
-Referenzen zu Dateien, Konstanten, dem Status-Datei-Format und den Farben.
+References to files, constants, the status file format and the colors.
 
-## Dateien
+## Files
 
 ### `access_watch.py`
 
-Der Watcher. Monitore SSH- und SMB-Verbindungen sowie Dateiänderungen in
-`/userdata` und schreibt die Status-Datei fortlaufend.
+The watcher. Monitors SSH and SMB connections as well as file changes in
+`/userdata` and continuously writes the status file.
 
 - **Start:** `python3 /userdata/tools/access_watch.py`
-- **Umgebungsvariable:** `ACCESS_WATCH_PARENT_PID` — PID der View. Ist sie
-  gesetzt und der Parent-Prozess stirbt, beendet sich der Watcher. Ist sie
-  nicht gesetzt (manueller Start), läuft der Watcher endlos.
-- **Hauptfunktion:** `main()` — Infinite Loop mit Takt.
-- **Hilfsfunktionen:**
-  - `_parent_alive(pid)` — prüft via `os.kill(pid, 0)`, ob der Parent lebt.
-  - `run(cmd, timeout=10)` — führt einen Befehl aus, gibt gestripten stdout
-    zurück, bei Fehler `""`.
-  - `get_ssh_connections()` — aktive SSH-Verbindungen (Port 22) über `ss`.
-  - `get_smb_clients()` — aktive SMB-Clients über `smbstatus` (Service-Sektion).
-  - `scan_files()` — `{pfad: mtime}` für alle Dateien unter `/userdata` über `find`.
-- **Klasse `Watcher`:**
-  - `update_ssh()` / `update_smb()` / `update_files()` — aktualisieren die
-    jeweiligen Mengen und erfassen Differenzen als Events.
-  - `status()` — liefert `(status, ssh_count, smb_count)`.
-  - `write_status()` — schreibt die Status-Datei atomar.
-  - `primed` — Flag; erst nach dem ersten Scan werden Änderungen als Events
-    erfasst (Sonst würde der komplette Bestand beim Start als „new“ gelistet).
+- **Environment variable:** `ACCESS_WATCH_PARENT_PID` — PID of the view. If
+  it is set and the parent process dies, the watcher exits. If it is not
+  set (manual start), the watcher runs forever.
+- **Main function:** `main()` — infinite loop with a tick.
+- **Helper functions:**
+  - `_parent_alive(pid)` — checks via `os.kill(pid, 0)` whether the parent
+    is alive.
+  - `run(cmd, timeout=10)` — runs a command, returns the stripped stdout,
+    `""` on failure.
+  - `get_ssh_connections()` — active SSH connections (port 22) via `ss`.
+  - `get_smb_clients()` — active SMB clients via `smbstatus` (service
+    section).
+  - `scan_files()` — `{path: mtime}` for all files under `/userdata` via
+    `find`.
+- **Class `Watcher`:**
+  - `update_ssh()` / `update_smb()` / `update_files()` — update the
+    respective sets and capture differences as events.
+  - `status()` — returns `(status, ssh_count, smb_count)`.
+  - `write_status()` — writes the status file atomically.
+  - `primed` — flag; only after the first scan are changes captured as
+    events (otherwise the whole content would be listed as "new" on start).
 
 ### `access_view.py`
 
-Die Pygame-View. Liest die Status-Datei und rendert sie. Startet und beendet
-den Watcher.
+The Pygame view. Reads the status file and renders it. Starts and stops the
+watcher.
 
-- **Start:** wird über `access-view.pygame` (runpy) aufgerufen.
-- **CLI-Argumente:**
-  - `--shot <pfad>` — rendert ein einzelnes Frame, speichert den Screenshot und
-    beendet sich. Nutzt sich zum Testen / für Thumbnails.
-- **Hauptfunktion:** `main()`.
-- **Hilfsfunktionen:**
-  - `parse_status_file(path)` — liest die Status-Datei, gibt
+- **Start:** invoked via `access-view.pygame` (runpy).
+- **CLI arguments:**
+  - `--shot <path>` — renders a single frame, saves the screenshot and
+    exits. Useful for testing / thumbnails.
+- **Main function:** `main()`.
+- **Helper functions:**
+  - `parse_status_file(path)` — reads the status file, returns
     `(status, ssh_count, smb_count, events)`.
-  - `render_truncated(font, text, color, max_width, ellipsis="...")` — rendert
-    Text und kürzt bei Überschreitung von `max_width` mit Ellipsis (verhindert
-    Overflow bei langen Pfaden).
-  - `start_watcher()` — startet den Watcher als Kind-Prozess, setzt
-    `ACCESS_WATCH_PARENT_PID` auf die eigene PID, gibt den `Popen`-Prozess
-    zurück (oder `None` bei Fehler).
+  - `render_truncated(font, text, color, max_width, ellipsis="...")` —
+    renders text and truncates with an ellipsis when `max_width` is
+    exceeded (prevents overflow with long paths).
+  - `start_watcher()` — starts the watcher as a child process, sets
+    `ACCESS_WATCH_PARENT_PID` to the own PID, returns the `Popen` process
+    (or `None` on failure).
 
 ### `access-view.pygame`
 
-Dünner Launcher. Enthält nur `runpy`-Aufruf auf `access_view.py`. Wird vom
-Knulli-Menü ausgeführt (das Knulli führt `.pygame`-Dateien als Python-Skript
-via `pygame <rom>` aus).
+Thin launcher. Only contains the `runpy` call to `access_view.py`. Executed
+by the Knulli menu (the Knulli runs `.pygame` files as Python scripts via
+`pygame <rom>`).
 
 ### `images/access-view.png`
 
-Thumbnail für das Menü (640×480). Ein Screenshot der View im SSH-Status.
+Menu thumbnail (640×480). A screenshot of the view in SSH status.
 
-## Konfiguration (Konstanten)
+## Configuration (constants)
 
 ### In `access_watch.py`
 
-| Konstante | Wert | Bedeutung |
+| Constant | Value | Meaning |
 |---|---|---|
-| `STATUS_FILE` | `/tmp/hermes_access.log` | Pfad der Status-Datei |
-| `USERDATA_DIR` | `/userdata` | Verzeichnis, das gescannt wird |
-| `SSH_PORT` | `22` | SSH-Port |
-| `TICK_SECONDS` | `5` | Basis-Takt für SSH/SMB + Statusschreiben |
-| `FILE_SCAN_EVERY` | `6` | Datei-Scan alle 6 Ticks (~30 s) |
-| `EVENT_LIMIT` | `100` | Ringpuffer-Größe für Events |
+| `STATUS_FILE` | `/tmp/hermes_access.log` | path of the status file |
+| `USERDATA_DIR` | `/userdata` | directory that is scanned |
+| `SSH_PORT` | `22` | SSH port |
+| `TICK_SECONDS` | `5` | base tick for SSH/SMB + status writing |
+| `FILE_SCAN_EVERY` | `6` | file scan every 6 ticks (~30 s) |
+| `EVENT_LIMIT` | `100` | ring buffer size for events |
 
 ### In `access_view.py`
 
-| Konstante | Wert | Bedeutung |
+| Constant | Value | Meaning |
 |---|---|---|
-| `W, H` | `640, 480` | Auflösung |
-| `FPS` | `30` | Bildwiederholungsrate |
-| `STATUS_FILE` | `/tmp/hermes_access.log` | Pfad der Status-Datei |
-| `WATCHER_PATH` | `/userdata/tools/access_watch.py` | Pfad des Watchers |
-| `DETAIL_X` | `190` | x-Position der Event-Details |
-| `MAX_DETAIL_W` | `(W-40) - DETAIL_X - 10` | Max. Breite der Details (keine Overflow) |
+| `W, H` | `640, 480` | resolution |
+| `FPS` | `30` | frame rate |
+| `STATUS_FILE` | `/tmp/hermes_access.log` | path of the status file |
+| `WATCHER_PATH` | `/userdata/tools/access_watch.py` | path of the watcher |
+| `DETAIL_X` | `190` | x position of the event details |
+| `MAX_DETAIL_W` | `(W-40) - DETAIL_X - 10` | max width of the details (no overflow) |
 
-## Status-Datei-Format
+## Status file format
 
 ```
 STATUS=BOTH
@@ -95,60 +98,60 @@ LAST_UPDATE=2026-12-01T12:28:42
 2026-12-01T12:29:12 | file | modified /userdata/roms/pygame/foo.pygame
 ```
 
-- **Header-Blöcke** (Zeilen mit `=`):
+- **Header blocks** (lines with `=`):
   - `STATUS` — `IDLE`, `SSH`, `SMB`, `BOTH`.
-  - `SSH_COUNT` — Anzahl aktiver SSH-Verbindungen.
-  - `SMB_COUNT` — Anzahl aktiver SMB-Sessionen.
-  - `LAST_UPDATE` — ISO-8601-Timestamp der letzten Aktualisierung.
-- **Trennzeile:** `---`
-- **Event-Zeilen:** `<timestamp> | <typ> | <detail>`
-  - `typ` ∈ `{ssh, smb, file}`
-  - `detail` ∈ `{new <ip>, closed <ip>, new <pfad>, modified <pfad>}`
+  - `SSH_COUNT` — number of active SSH connections.
+  - `SMB_COUNT` — number of active SMB sessions.
+  - `LAST_UPDATE` — ISO-8601 timestamp of the last update.
+- **Separator line:** `---`
+- **Event lines:** `<timestamp> | <type> | <detail>`
+  - `type` ∈ `{ssh, smb, file}`
+  - `detail` ∈ `{new <ip>, closed <ip>, new <path>, modified <path>}`
 
-## Farben (Indigo-Blue-Theme)
+## Colors (Indigo-Blue-Theme)
 
-| Name | Wert | Verwendung |
+| Name | Value | Usage |
 |---|---|---|
-| `BG` | `(14, 20, 32)` | Hintergrund |
-| `BG_SOFT` | `(21, 29, 46)` | dezente Hintergrundlinien |
-| `PANEL` | `(17, 25, 40)` | Event-Listen-Panel |
-| `ACCENT` | `(53, 224, 200)` | Cyan/Teal (Titel, BOTH-Status, Überschriften) |
-| `TEXT` | `(232, 238, 247)` | Haupttext |
-| `MUTED` | `(147, 160, 180)` | Sekundärtext, Zeitstempel |
-| `DIM` | `(60, 74, 96)` | Footer / dezent |
+| `BG` | `(14, 20, 32)` | background |
+| `BG_SOFT` | `(21, 29, 46)` | subtle background lines |
+| `PANEL` | `(17, 25, 40)` | event list panel |
+| `ACCENT` | `(53, 224, 200)` | cyan/teal (title, BOTH status, headings) |
+| `TEXT` | `(232, 238, 247)` | main text |
+| `MUTED` | `(147, 160, 180)` | secondary text, timestamps |
+| `DIM` | `(60, 74, 96)` | footer / subtle |
 | `RED` | `(240, 90, 90)` | SSH |
 | `ORANGE` | `(240, 160, 60)` | SMB |
-| `GREEN` | `(90, 220, 120)` | Datei-Events |
+| `GREEN` | `(90, 220, 120)` | file events |
 
-Status-Farben:
-- `IDLE` → `(120, 138, 168)` (grau-blau)
+Status colors:
+- `IDLE` → `(120, 138, 168)` (grey-blue)
 - `SSH` → `RED`
 - `SMB` → `ORANGE`
 - `BOTH` → `ACCENT`
 
-## Beendigungs-Logik der View
+## View exit logic
 
-Die View beendet sich bei:
-- `pygame.QUIT` (Fenster geschlossen),
-- jeder `KEYDOWN`-Event (Taste gedrückt),
-- jeder `JOYBUTTONDOWN`-Event (Controller-Button).
+The view exits on:
+- `pygame.QUIT` (window closed),
+- any `KEYDOWN` event (key pressed),
+- any `JOYBUTTONDOWN` event (controller button).
 
-Nach dem Beenden des Loops: Watcher wird beendet (`terminate` → `kill` als
-Fallback), dann `pygame.quit()`.
+After the loop ends: the watcher is stopped (`terminate` → `kill` as
+fallback), then `pygame.quit()`.
 
-## Bekannte Einschränkungen & Hinweise
+## Known limitations & notes
 
-- **`os.kill(pid, 0)`-Semantik:** Nur auf Linux gültig (Zielplattform). Auf
-  Windows verhält es sich anders — der Parent-Check ist daher nur für den
-  Knulli valid.
-- **Datei-Scan-Dauer:** `find /userdata` dauert ~3,2–3,5 s (25k+ Dateien).
-  Deshalb wird der Scan nur alle ~30 s durchgeführt (`FILE_SCAN_EVERY=6`).
-- **`/userdata` ist exFAT:** inotify funktioniert, aber mtime-Polling wird
-  bevorzugt für Robustheit.
-- **Gerät schläft aus:** Bei Inaktivität geht der Knulli in den Sleep; SSH/SCP
-  scheitern mit Timeout.
-- **fb0-Konflikt:** Wenn die View und der EmulationStation-Launcher gleichzeitig
-  auf `/dev/fb0` zugreifen, kann der Launcher in den `T`-Zustand kommen.
-  Lösung: `kill -9 <launcher-pid>` → Wrapper startet ihn neu.
-- **SSH key-Auth:** Funktioniert nicht auf dem Knulli (`Permission denied`);
-  muss über Passwort / `SSH_ASKPASS` geschehen.
+- **`os.kill(pid, 0)` semantics:** only valid on Linux (target platform).
+  On Windows it behaves differently — the parent check is therefore only
+  valid for the Knulli.
+- **File scan duration:** `find /userdata` takes ~3.2–3.5 s (25k+ files).
+  Therefore the scan only runs every ~30 s (`FILE_SCAN_EVERY=6`).
+- **`/userdata` is exFAT:** inotify works, but mtime polling is preferred
+  for robustness.
+- **Device goes to sleep:** after inactivity the Knulli goes to sleep;
+  SSH/SCP fail with timeout.
+- **fb0 conflict:** when the view and the EmulationStation launcher both
+  access `/dev/fb0` at the same time, the launcher can end up in the `T`
+  state. Solution: `kill -9 <launcher-pid>` → the wrapper restarts it.
+- **SSH key auth:** does not work on the Knulli (`Permission denied`);
+  must go through password / `SSH_ASKPASS`.

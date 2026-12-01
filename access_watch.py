@@ -1,17 +1,17 @@
 #!/usr/bin/env python3
 """
-Hermes Access Watch - lokaler Watcher für den Anbernic RG40XXV.
+Network Access Watch - local watcher for the Anbernic RG40XXV.
 
-Erfasst lokal (ohne Netzwerk-Polling) und schreibt die Status-Datei
-/tmp/hermes_access.log fortlaufend:
+Captures locally (without network polling) and continuously writes the
+status file /tmp/hermes_access.log:
 
-  * aktive SSH-Verbindungen   (Port 22)  via `ss`
-  * aktive SMB-Sessionen              via `smbstatus`
-  * kürzlich geänderte Dateien in /userdata  (mtime-Polling)
+  * active SSH connections   (port 22)  via `ss`
+  * active SMB sessions              via `smbstatus`
+  * recently changed files in /userdata  (mtime polling)
 
-Die View (access_view.py) liest ausschließlich diese Datei.
+The view (access_view.py) reads only this file.
 
-Format der Status-Datei:
+Status file format:
     STATUS=BOTH
     SSH_COUNT=1
     SMB_COUNT=0
@@ -29,13 +29,13 @@ import time
 from collections import deque
 from datetime import datetime
 
-# --- Konfiguration -------------------------------------------------------
+# --- Configuration -------------------------------------------------------
 STATUS_FILE     = "/tmp/hermes_access.log"
 USERDATA_DIR    = "/userdata"
 SSH_PORT        = 22
-TICK_SECONDS    = 5        # Basis-Takt für SSH/SMB + Statusschreiberei
-FILE_SCAN_EVERY = 6        # Datei-Scan alle 6 Ticks (~30 s)
-EVENT_LIMIT     = 100      # Ringpuffer-Größe für die Events
+TICK_SECONDS    = 5        # base tick for SSH/SMB + status writing
+FILE_SCAN_EVERY = 6        # file scan every 6 ticks (~30 s)
+EVENT_LIMIT     = 100      # ring buffer size for events
 
 
 def now_iso():
@@ -43,7 +43,7 @@ def now_iso():
 
 
 def run(cmd, timeout=10):
-    """Führt einen Befehl aus und gibt den (stripten) stdout zurück."""
+    """Runs a command and returns the (stripped) stdout."""
     try:
         p = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
         return p.stdout
@@ -52,7 +52,7 @@ def run(cmd, timeout=10):
 
 
 def extract_ip(addr):
-    """Extrahiert die IP aus 'ip:port' (IPv4) oder '[ipv6]:port'."""
+    """Extracts the IP from 'ip:port' (IPv4) or '[ipv6]:port'."""
     if addr.startswith("["):
         return addr.split("]")[0].lstrip("[")
     if ":" in addr:
@@ -61,20 +61,20 @@ def extract_ip(addr):
 
 
 def get_ssh_connections():
-    """Menge aktueller SSH-Verbindungen (Port 22), Schlüssel = Peer-Adresse."""
+    """Set of current SSH connections (port 22), key = peer address."""
     out = run(["ss", "-tan", "state", "established",
                "( sport = :%d or dport = :%d )" % (SSH_PORT, SSH_PORT)])
     conns = set()
     for line in out.splitlines():
         parts = line.split()
         if len(parts) < 4 or not parts[0].isdigit():
-            continue  # Headerzeile oder unvollständig
-        conns.add(parts[-1])  # Peer = letztes Feld
+            continue  # header line or incomplete
+        conns.add(parts[-1])  # peer = last field
     return conns
 
 
 def get_smb_clients():
-    """Menge aktueller SMB-Client-Adressen (aus der Service-Sektion von smbstatus)."""
+    """Set of current SMB client addresses (from the service section of smbstatus)."""
     out = run(["smbstatus"])
     clients = set()
     in_service = False
@@ -95,12 +95,12 @@ def get_smb_clients():
                 continue
             parts = stripped.split()
             if len(parts) >= 3:
-                clients.add(parts[2])  # Machine = 3. Feld
+                clients.add(parts[2])  # Machine = 3rd field
     return clients
 
 
 def scan_files():
-    """Gibt {pfad: mtime} für alle Dateien unter /userdata zurück."""
+    """Returns {path: mtime} for all files under /userdata."""
     out = run(["find", USERDATA_DIR, "-type", "f", "-printf", "%T@ %p\n"], timeout=30)
     result = {}
     for line in out.splitlines():
@@ -184,22 +184,22 @@ class Watcher:
                 f.write("\n".join(lines) + "\n")
             os.replace(tmp, STATUS_FILE)
         except Exception as e:
-            print("Fehler beim Schreiben von %s: %s" % (STATUS_FILE, e))
+            print("Error writing %s: %s" % (STATUS_FILE, e))
 
 
 def _set_setting(key, value):
-    """Setzt eine Knulli-Einstellung via knulli-settings-set (best-effort)."""
+    """Sets a Knulli setting via knulli-settings-set (best-effort)."""
     try:
         subprocess.run(["knulli-settings-set", key, value],
                        capture_output=True, text=True, timeout=5)
         return True
     except Exception as e:
-        print("[access_watch] Settings setzen fehlgeschlagen: %s" % e)
+        print("[access_watch] Failed to set setting: %s" % e)
         return False
 
 
 def _parent_alive(pid):
-    """Gibt True, wenn der Prozess mit der angegebenen PID noch lebt."""
+    """Returns True if the process with the given PID is still alive."""
     try:
         os.kill(int(pid), 0)
     except ValueError:
@@ -207,26 +207,26 @@ def _parent_alive(pid):
     except ProcessLookupError:
         return False
     except OSError:
-        # Existiert, aber keine Berechtigung -> als lebendig behandeln
+        # Exists, but no permission -> treat as alive
         return True
     return True
 
 
 def main():
-    # Wenn der Watcher als Kind der View gestartet wurde, beendet er sich,
-    # wenn die View stirbt (view-only: Watcher läuft nur, solange die View offen ist).
+    # If the watcher was started as a child of the view, it exits when the
+    # view dies (view-only: the watcher only runs while the view is open).
     parent_pid = os.environ.get("ACCESS_WATCH_PARENT_PID")
     original_extendedmode = os.environ.get("ACCESS_WATCH_EXTENDEDMODE_ORIGINAL")
     w = Watcher()
     tick = 0
-    print("[access_watch] gestartet, Status-Datei: %s" % STATUS_FILE)
+    print("[access_watch] started, status file: %s" % STATUS_FILE)
     while True:
         if parent_pid is not None and not _parent_alive(parent_pid):
-            print("[access_watch] View beendet, Watcher endet.")
+            print("[access_watch] View closed, watcher exiting.")
             if original_extendedmode:
-                # Fallback für Crash / kill: Die View stellt die Einstellung
-                # beim sauberen Beenden wiederher (suspend_guard). Wenn die View
-                # abgestürzt oder SIGKILL-t wurde, macht das hier.
+                # Fallback for crash / kill: the view restores the setting
+                # on clean exit (suspend_guard). If the view crashed or was
+                # SIGKILLed, this does it.
                 _set_setting("system.batterysaver.extendedmode", original_extendedmode)
             break
         tick += 1
@@ -236,7 +236,7 @@ def main():
             w.update_files()
         w.write_status()
         if not w.primed:
-            w.primed = True  # Baseline nach dem ersten Scan
+            w.primed = True  # baseline after the first scan
         time.sleep(TICK_SECONDS)
 
 

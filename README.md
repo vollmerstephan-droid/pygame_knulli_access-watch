@@ -1,172 +1,174 @@
-# Hermes Access Watch
+# Network Access Watch
 
-Lokaler Zugriff-Überblick für den **Anbernic RG40XXV** (Knulli) — eine
-Pygame-App, die auf dem Gerät selbst anzeigt, **wann und wie** jemand das
-System per **SSH**, **SMB** oder über **Dateiänderungen in `/userdata`**
-zugreift.
+Local access overview for the **Anbernic RG40XXV** (Knulli) — a Pygame app
+that runs on the device itself and shows **when and how** someone accesses
+the system via **SSH**, **SMB**, or **file changes in `/userdata`**.
 
-Das Projekt besteht aus drei kleinen Bausteinen, die lokal auf dem Handheld
-laufen:
+The project consists of three small components, all running on the handheld:
 
-| Komponente | Datei | Rolle |
+| Component | File | Role |
 |---|---|---|
-| Watcher | `access_watch.py` | Monitore SSH/SMB-Verbindungen + Dateiänderungen, schreibt die Status-Datei |
-| View | `access_view.py` | Pygame-UI, liest die Status-Datei und rendert sie |
-| Launcher | `access-view.pygame` | Dünn-Wrapper (`runpy`), den das Knulli-Menü aufruft |
+| Watcher | `access_watch.py` | Monitors SSH/SMB connections + file changes, writes the status file |
+| View | `access_view.py` | Pygame UI, reads the status file and renders it |
+| Launcher | `access-view.pygame` | Thin wrapper (`runpy`), called by the Knulli menu |
 
 ## Features
 
-- Zeigt den aktuellen Status: `IDLE`, `SSH ACTIVE`, `SMB ACTIVE`, `SSH + SMB ACTIVE`.
-- Zähler für aktive SSH-Verbindungen und SMB-Sessionen.
-- Scrollbare Liste der letzten Zugriffe / Änderungen (bis zu 100 Events).
-- **View-only-Lifecycle:** Der Watcher läuft nur, während die View offen ist.
-  Kein dauerhafter Hintergrundprozess → minimaler CPU-Verbrauch.
-- **Kein Schlafmodus, solange das Tool läuft:** Die Extended-Stage (`SUSPEND`) wird
-  unterdrückt, während die View läuft. Die Idle-Stage (`DIM`) bleibt erlaubt —
-  das Tool läuft dabei weiter (Re-Nice auf 0 statt -4, siehe unten).
-- Indigo-Blue-Design (passt zum Gehäuse), 640×480, 30 FPS.
+- Shows the current status: `IDLE`, `SSH ACTIVE`, `SMB ACTIVE`, `SSH + SMB ACTIVE`.
+- Counters for active SSH connections and SMB sessions.
+- Scrollable list of recent accesses / changes (up to 100 events).
+- **View-only lifecycle:** the watcher only runs while the view is open.
+  No persistent background process → minimal CPU usage.
+- **No sleep mode while the tool runs:** the extended stage (`SUSPEND`) is
+  suppressed while the view is running. The idle stage (`DIM`) is still
+  allowed — the tool keeps running (re-nice to 0 instead of -4, see below).
+- Indigo-blue design (matches the case), 640×480, 30 FPS.
 
-## Wie es funktioniert (Kurz)
+## How it works (short)
 
-1. Das Knulli-Menü startet `access-view.pygame`.
-2. `access-view.pygame` startet `access_view.py` (via `runpy`).
-3. Die View startet `access_watch.py` als **Kind-Prozess** und gibt ihre eigene PID über die Umgebungsvariable `ACCESS_WATCH_PARENT_PID` weiter.
-4. Der Watcher prüft jeden Takt (5 s), ob die View (Parent) noch lebt. Ist die View weg, beendet sich der Watcher automatisch.
-5. Die View liest `/tmp/hermes_access.log` (alle 0,5 s) und rendert den Stand.
-6. Beim Beenden der View (Taste / Controller-Button) wird der Watcher explizit beendet.
+1. The Knulli menu starts `access-view.pygame`.
+2. `access-view.pygame` starts `access_view.py` (via `runpy`).
+3. The view starts `access_watch.py` as a **child process** and passes its
+   own PID via the environment variable `ACCESS_WATCH_PARENT_PID`.
+4. The watcher checks every tick (5 s) whether the view (parent) is still
+   alive. If the view is gone, the watcher exits automatically.
+5. The view reads `/tmp/hermes_access.log` (every 0.5 s) and renders the
+   state.
+6. When the view is closed (key / controller button), the watcher is
+   explicitly stopped.
 
-> **Konsequenz:** Bei einem ersten Öffnen ist die Event-Liste leer, weil der
-> Watcher erst beim Start die Baseline setzt. Ab dem Zeitpunkt, in dem die View
-> offen ist, werden neue Zugriffe/Änderungen erfasst.
+> **Note:** On first open, the event list is empty because the watcher sets
+> its baseline on start. From the moment the view is open, new accesses /
+> changes are captured.
 
-## Kein Schlafmodus, solange das Tool läuft
+## No sleep mode while the tool runs
 
-Solange die Access-View läuft, muss der Knulli **nicht** in den Schlafmodus
-gehen:
+While the access view is running, the Knulli must **not** go into sleep
+mode:
 
-- Die **Extended-Stage** (`SUSPEND`) ist **nicht erlaubt**, solange das Tool
-  läuft.
-- Die **Idle-Stage** (`DIM`) ist **erlaubt**: Das Display darf abgedimmert
-  oder ggf. abgeschaltet werden, um Strom zu sparen.
-- Das Tool muss bei DIM **weiterlaufen** (Monitor aktiv), nur der
-  Stromverbrauch des Displays soll sinken.
+- The **extended stage** (`SUSPEND`) is **not allowed** while the tool runs.
+- The **idle stage** (`DIM`) is **allowed**: the display may be dimmed or
+  switched off to save power.
+- The tool must **keep running** during DIM (monitor active); only the
+  display power consumption should go down.
 
-### Zielverhalten
+### Target behavior
 
-| Zustand | Display | Tool / Watcher | Sleep |
+| State | Display | Tool / Watcher | Sleep |
 |---|---|---|---|
-| Tool läuft, aktiv (Input) | hell | läuft | nein |
-| > 300 s ohne Input (Idle) | abgedimmt | **läuft weiter** | nein |
-| > 900 s ohne Input (Extended) | abgedimmt | **läuft weiter** | **nein (unterdrückt)** |
-| Tool beendet | normal | beendet | wie normal (Einstellungen wiederhergestellt) |
+| Tool running, active (input) | bright | running | no |
+| > 300 s without input (idle) | dimmed | **keeps running** | no |
+| > 900 s without input (extended) | dimmed | **keeps running** | **no (suppressed)** |
+| Tool closed | normal | stopped | as usual (settings restored) |
 
-### Mechanismus auf dem Knulli
+### How it works on the Knulli
 
-Idle-Verwaltung wird vom Daemon `/usr/bin/idlewatcher` umgesetzt
-(Init: `/etc/init.d/S96idlewatcher-daemon`, Konfig:
+Idle management is handled by the daemon `/usr/bin/idlewatcher`
+(init: `/etc/init.d/S96idlewatcher-daemon`, config:
 `/etc/idlewatcher/idlewatcher.conf` → `idle=300`, `extended=900`,
-`deadzone=25`). Idle wird über `/dev/input` (Eingabe-Events) erkannt.
+`deadzone=25`). Idle is detected via `/dev/input` (input events).
 
-**Idle-Hook** (`/etc/idlewatcher/idle.d/01idle-hooks`) liest
-`system.batterysaver.mode` (z. B. `dim`) und führt aus:
+The **idle hook** (`/etc/idlewatcher/idle.d/01idle-hooks`) reads
+`system.batterysaver.mode` (e.g. `dim`) and executes:
 
-- `dim` → `knulli-brightness dim` + optional Mute + optional **aggressiv**:
-  pausiert alle Prozesse mit `nice == -4` (`kill -STOP`) und pausiert den
-  Launcher.
-- `dispoff` → `knulli-brightness dispoff` (+ optional Mute, aggressiv)
+- `dim` → `knulli-brightness dim` + optional mute + optional **aggressive**:
+  pauses all processes with `nice == -4` (`kill -STOP`) and pauses the
+  launcher.
+- `dispoff` → `knulli-brightness dispoff` (+ optional mute, aggressive)
 - `suspend` → `knulli-suspend`
 - `shutdown` → `knulli-shutdown -s`
 
-**Extended-Hook** (`/etc/idlewatcher/extended.d/01extended-hooks`) liest
-`system.batterysaver.extendedmode` (z. B. `suspend`):
+The **extended hook** (`/etc/idlewatcher/extended.d/01extended-hooks`)
+reads `system.batterysaver.extendedmode` (e.g. `suspend`):
 
 - `suspend` → `knulli-suspend`
 - `shutdown` → `knulli-shutdown -s`
-- `none` → nichts
+- `none` → nothing
 
-Beide Hooks prüfen vor der Ausführung, ob unter `/var/run/battery-saver/`
-eine `*.pause`-Datei existiert → wenn ja, wird die Aktion komplett übersprungen.
-Diese Datei unterdrückt **beide** Stufen.
+Both hooks first check whether a `*.pause` file exists in
+`/var/run/battery-saver/` → if so, the action is skipped completely.
+This file suppresses **both** stages.
 
-Einstellungen liegen in `/userdata/system/knulli.conf` (key=value), lesbar/
-schreibbar über `knulli-settings-get` / `knulli-settings-set`. Die Hooks
-lesen die Einstellungen **bei jedem Trigger** (live) — eine Änderung wirkt
-also sofort beim nächsten Idle/Extended-Trigger.
+Settings live in `/userdata/system/knulli.conf` (key=value) and can be
+read/written via `knulli-settings-get` / `knulli-settings-set`. The hooks
+read the settings **live on every trigger** — a change takes effect on the
+next idle/extended trigger.
 
-**Wichtig:** Das Tool wird vom Launcher mit `nice -n -4 pygame <rom>`
-gestartet → View- und Watcher-Prozess haben `nice == -4` und sind damit
-Ziel der aggressiven Pause beim DIM.
+**Important:** the launcher starts the tool with `nice -n -4 pygame <rom>`
+→ the view and watcher processes have `nice == -4` and are therefore the
+target of the aggressive pause during DIM.
 
-### Lösung (zwei Teile)
+### Solution (two parts)
 
-1. **Suspend unterdrücken (Extended-Stage):** Die View setzt
-   `system.batterysaver.extendedmode` während der Laufzeit auf `none` und
-   stellt den ursprünglichen Wert beim Beenden wiederher (Context-Manager
-   `suspend_guard()` in `access_view.py`). Der Extended-Hook tut bei `none`
-   nichts → kein `knulli-suspend`. Die Idle-Stage (`dim`) ist unbeeinflusst,
-   weil sie einen anderen Schlüssel (`system.batterysaver.mode`) liest.
-2. **Tool läuft bei DIM weiter (keine aggressive Pause):** Die aggressive
-   Pause pausiert exakt Prozesse mit `nice == -4`. Die View setzt ihren eigenen
-   Nice-Wert beim Start — **vor** dem Watcher-Start, damit der Kind-Prozess
-   den neuen Wert erbt — auf `0` (`setpriority(PRIO_PROCESS, getpid(), 0)`
-   über `ctypes`). Watcher und View werden daher nicht pausiert.
+1. **Suppress suspend (extended stage):** the view sets
+   `system.batterysaver.extendedmode` to `none` while running and restores
+   the original value on exit (context manager `suspend_guard()` in
+   `access_view.py`). The extended hook does nothing with `none` → no
+   `knulli-suspend`. The idle stage (`dim`) is unaffected, since it reads a
+   different key (`system.batterysaver.mode`).
+2. **Tool keeps running during DIM (no aggressive pause):** the aggressive
+   pause pauses exactly the processes with `nice == -4`. The view sets its
+   own nice value to `0` on start — **before** starting the watcher, so the
+   child process inherits the new value (`setpriority(PRIO_PROCESS, getpid(), 0)`
+   via `ctypes`). The watcher and view are therefore not paused.
 
-**Alternativen (abgelehnt):**
+**Alternatives (rejected):**
 
-- `*.pause`-Datei in `/var/run/battery-saver/`: würde auch DIM unterdrücken
-  (Display bleibt hell) → widerspricht „DIM ist erlaubt“.
-- `system.batterysaver.aggressive=0` setzen: systemweit, beeinflusst alle
-  Spiele → zu invasiv.
+- `*.pause` file in `/var/run/battery-saver/`: would suppress DIM as well
+  (display stays bright) → contradicts "DIM is allowed".
+- Setting `system.batterysaver.aggressive=0`: system-wide, affects all
+  games → too invasive.
 
-### Randfälle & Fehlermodi
+### Edge cases & failure modes
 
-| Fall | Verhalten |
+| Case | Behavior |
 |---|---|
-| Normales Beenden (Taste / QUIT) | Restore auf Originalwert |
-| SIGTERM / SIGINT | Handler → normaler Exit → Restore |
-| SIGKILL / Crash | Watcher-Fallback stellt die Einstellung wiederher (~5 s, nächster Takt) |
-| Reboot während der Laufzeit | `extendedmode=none` bleibt in `knulli.conf` → manuell zurücksetzen |
-| `knulli-settings-get/set` nicht verfügbar (andere Firmware) | Warnung; Tool läuft weiter ohne Guard (wie bisher) |
-| Originalwert war bereits `none` | Restore ist No-Op |
-| `--shot`-Modus | Kein Guard, kein Re-Nice (kurzer Testlauf) |
-| User ändert Einstellung während der Laufzeit | Beim Beenden wird der Wert vom Startzeitpunkt wiederhergestellt |
+| Normal exit (key / QUIT) | restore to original value |
+| SIGTERM / SIGINT | handler → clean exit → restore |
+| SIGKILL / crash | watcher fallback restores the setting (~5 s, next tick) |
+| Reboot while running | `extendedmode=none` remains in `knulli.conf` → reset manually |
+| `knulli-settings-get/set` not available (different firmware) | warning; tool continues without the guard (as before) |
+| Original value was already `none` | restore is a no-op |
+| `--shot` mode | no guard, no re-nice (short test run) |
+| User changes the setting while running | the value from start time is restored on exit |
 
-### Akzeptanzkriterien (Test auf dem Knulli)
+### Acceptance criteria (tested on the Knulli)
 
-1. Tool über den Launcher starten; > 300 s ohne Input → Display abgedimmt,
-   **Tool-Prozess läuft** (`ps -eo pid,ni,stat` → kein `T`-Zustand),
-   Status-Datei wird weiter aktualisiert.
-2. > 900 s ohne Input → Gerät geht **nicht** in den Sleep (Tool-Prozess
-   lebt, Display bleibt abgedimmt).
-3. Tool normal beenden → `knulli-settings-get system.batterysaver.extendedmode`
-   liefert den Originalwert (`suspend`) zurück.
-4. Tool mit `kill -9` → innerhalb ~5 s wird die Einstellung wieder auf
-   `suspend` gesetzt (Watcher-Fallback).
-5. `--shot`-Modus: Einstellung wird nicht verändert.
+1. Start the tool from the launcher; > 300 s without input → display
+   dimmed, **tool process runs** (`ps -eo pid,ni,stat` → no `T` state),
+   status file is kept updating.
+2. > 900 s without input → the device does **not** go to sleep (tool
+   process alive, display stays dimmed).
+3. Close the tool normally → `knulli-settings-get
+   system.batterysaver.extendedmode` returns the original value (`suspend`).
+4. Kill the tool with `kill -9` → the setting is restored to `suspend`
+   within ~5 s (watcher fallback).
+5. `--shot` mode: settings are not changed.
 
-## Dateistruktur
+## File structure
 
 ```
 access-watch/
-├── access_watch.py           # Watcher (SSH/SMB/Datei-Monitor), schreibt /tmp/hermes_access.log
-├── access_view.py            # Pygame-View (liest Status-Datei, startet Watcher)
-├── access-view.pygame        # Launcher (runpy) – wird vom Knulli-Menü ausgeführt
+├── access_watch.py           # Watcher (SSH/SMB/file monitor), writes /tmp/hermes_access.log
+├── access_view.py            # Pygame view (reads status file, starts watcher)
+├── access-view.pygame        # Launcher (runpy) – executed by the Knulli menu
 ├── images/
-│   └── access-view.png       # Thumbnail im Menü (640×480)
+│   └── access-view.png       # Menu thumbnail (640×480)
 ├── docs/
-│   ├── architecture.md       # Architektur und Datenfluss im Detail
-│   ├── installation.md       # Installation & Deployment auf dem Knulli
-│   └── reference.md          # Datei-Referenz, Konfiguration, Statusformat
+│   ├── architecture.md       # Architecture and data flow in detail
+│   ├── installation.md       # Installation & deployment on the Knulli
+│   └── reference.md          # File reference, configuration, status format
 ├── README.md
 └── .gitignore
 ```
 
-## Schneller Start (Installation)
+## Quick start (installation)
 
-Siehe [`docs/installation.md`](docs/installation.md) für die Schritt-für-Schritt-Anleitung.
+See [`docs/installation.md`](docs/installation.md) for the step-by-step
+guide.
 
-## Weitere Dokumentation
+## Further documentation
 
-- [Architecture](docs/architecture.md) — Komponenten, Datenfluss, Lifecycle.
-- [Installation](docs/installation.md) — Deployment auf dem Knulli.
-- [Reference](docs/reference.md) — Konfiguration, Statusformat, Farben, Troubleshooting.
+- [Architecture](docs/architecture.md) — components, data flow, lifecycle.
+- [Installation](docs/installation.md) — deployment on the Knulli.
+- [Reference](docs/reference.md) — configuration, status format, colors, troubleshooting.

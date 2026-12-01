@@ -1,21 +1,21 @@
 #!/usr/bin/env python3
 """
-Hermes Access View - Pygame-Anzeige für den Anbernic RG40XXV.
+Network Access Watch - Pygame view for the Anbernic RG40XXV.
 
-Liest ausschließlich die lokale Status-Datei /tmp/hermes_access.log
-(vom access_watch.py erzeugt) und zeigt:
-  * aktuellen Status (IDLE / SSH / SMB / BOTH)
-  * pulsierenden Aktivitäts-Indikator, solange SSH oder SMB aktiv ist
-  * kompakte Event-/Zugriffsliste (letzte Zugriffe / geänderte Pfade)
+Reads only the local status file /tmp/hermes_access.log
+(created by access_watch.py) and shows:
+  * current status (IDLE / SSH / SMB / BOTH)
+  * pulsing activity indicator while SSH or SMB is active
+  * compact event / access list (recent accesses / changed paths)
 
-Beenden: ESC, Fenster schließen, oder jede Controller-Taste (via evmapy
-        als Tastatur-Events abgebildet: Start/Select/A/B/Pfeile).
+Quit: ESC, close window, or any controller button (mapped to keyboard
+      events by evmapy: start/select/a/b/arrows).
 
-Zusätzlich (nur Normal-Modus, nicht bei --shot):
-  * Unterdrückt den Extended-Sleep (system.batterysaver.extendedmode=none)
-    während der Laufzeit und stellt den Originalwert beim Beenden wiederher.
-    Die Idle-Stage (dim) bleibt erlaubt: Das Tool wird re-niced auf 0, damit
-    die aggressive Pause (zielt auf nice == -4) das Tool nicht pausiert.
+Additionally (normal mode only, not with --shot):
+  * Suppresses the extended sleep (system.batterysaver.extendedmode=none)
+    while running and restores the original value on exit.
+    The idle stage (dim) stays allowed: the tool is re-niced to 0, so the
+    aggressive pause (targets nice == -4) does not pause the tool.
 
 Start:      python3 /userdata/tools/access_view.py
 Screenshot: python3 /userdata/tools/access_view.py --shot /tmp/shot.png
@@ -36,7 +36,7 @@ FPS = 30
 STATUS_FILE   = "/tmp/hermes_access.log"
 WATCHER_PATH  = "/userdata/tools/access_watch.py"
 
-# --- Farben (Indigo-Blue-Theme, passend zum Gehäuse) ---------------------
+# --- Colors (Indigo-Blue-Theme, matching the case) ---------------------
 BG         = (14, 20, 32)
 BG_SOFT    = (21, 29, 46)
 PANEL      = (17, 25, 40)
@@ -68,7 +68,7 @@ EVENT_COLORS = {
 
 
 def parse_status_file(path):
-    """Liest die Status-Datei. Gibt (status, ssh_count, smb_count, events)."""
+    """Reads the status file. Returns (status, ssh_count, smb_count, events)."""
     status, ssh_count, smb_count, events = "IDLE", 0, 0, []
     try:
         with open(path, "r", encoding="utf-8", errors="replace") as f:
@@ -99,7 +99,7 @@ def parse_status_file(path):
 
 
 def render_truncated(font, text, color, max_width, ellipsis="..."):
-    """Rendert Text und kürzt bei Überschreitung von max_width mit Ellipsis."""
+    """Renders text and truncates with ellipsis when max_width is exceeded."""
     if font.size(text)[0] <= max_width:
         return font.render(text, True, color)
     ell_w = font.size(ellipsis)[0]
@@ -112,44 +112,44 @@ def render_truncated(font, text, color, max_width, ellipsis="..."):
     return font.render(text[:i] + ellipsis, True, color)
 
 
-# --- Suspend-Guard & Re-Nice (kein Schlafmodus, solange das Tool läuft) ---
+# --- Suspend guard & re-nice (no sleep mode while the tool is running) ---
 
 def _get_setting(key):
-    """Liest eine Knulli-Einstellung via knulli-settings-get."""
+    """Reads a Knulli setting via knulli-settings-get."""
     try:
         out = subprocess.run(["knulli-settings-get", key],
                              capture_output=True, text=True, timeout=5)
         return out.stdout.strip()
     except Exception as e:
-        print("[access_view] Settings lesen fehlgeschlagen: %s" % e)
+        print("[access_view] Failed to read setting: %s" % e)
         return None
 
 
 def _set_setting(key, value):
-    """Setzt eine Knulli-Einstellung via knulli-settings-set."""
+    """Sets a Knulli setting via knulli-settings-set."""
     try:
         subprocess.run(["knulli-settings-set", key, value],
                        capture_output=True, text=True, timeout=5)
         return True
     except Exception as e:
-        print("[access_view] Settings setzen fehlgeschlagen: %s" % e)
+        print("[access_view] Failed to set setting: %s" % e)
         return False
 
 
 @contextmanager
 def suspend_guard():
-    """Unterdrückt den Extended-Sleep während der Laufzeit und stellt den
-    ursprünglichen Wert danach wiederher.
+    """Suppresses the extended sleep while running and restores the
+    original value afterwards.
 
-    Der Extended-Hook tut bei system.batterysaver.extendedmode=none nichts
-    (kein knulli-suspend). Die Idle-Stage (dim) ist unaffected, da sie einen
-    anderen Schlüssel (system.batterysaver.mode) liest.
+    The extended hook does nothing with system.batterysaver.extendedmode=none
+    (no knulli-suspend). The idle stage (dim) is unaffected, since it reads a
+    different key (system.batterysaver.mode).
     """
     original = _get_setting("system.batterysaver.extendedmode")
     if original is None:
-        print("[access_view] system.batterysaver.extendedmode nicht lesbar "
-              "(knulli-settings-get nicht verfügbar) - ohne Suspend-Guard "
-              "weiter.")
+        print("[access_view] system.batterysaver.extendedmode not readable "
+              "(knulli-settings-get not available) - continuing without "
+              "suspend guard.")
         yield
         return
     _set_setting("system.batterysaver.extendedmode", "none")
@@ -160,29 +160,29 @@ def suspend_guard():
 
 
 def _set_own_nice(level):
-    """Setzt den eigenen Nice-Wert (das Tool läuft als root).
+    """Sets the own nice value (the tool runs as root).
 
-    Die aggressive Idle-Pause pausiert exakt Prozesse mit nice == -4
-    (der Wert, mit dem der Launcher das Spiel startet). Durch Re-Nice auf
-    0 (vom Watcher-Kind-Prozess geerbt) wird das Tool bei der erlaubten
-    DIM-Stage nicht pausiert.
+    The aggressive idle pause pauses exactly the processes with
+    nice == -4 (the value the launcher starts the game with). Re-nicing to
+    0 (inherited by the watcher child process) keeps the tool from being
+    paused during the allowed DIM stage.
     """
     try:
         import ctypes
         libc = ctypes.CDLL("libc.so.6")
         libc.setpriority(0, os.getpid(), level)
     except Exception as e:
-        print("[access_view] Re-Nice fehlgeschlagen: %s" % e)
+        print("[access_view] Re-nice failed: %s" % e)
 
 
 def start_watcher(original_extendedmode=None):
-    """Startet den Watcher als Kind-Prozess der View.
+    """Starts the watcher as a child process of the view.
 
-    Der Watcher beendet sich automatisch, wenn die View stirbt
-    (über ACCESS_WATCH_PARENT_PID). Wird original_extendedmode übergeben,
-    kommt es als ACCESS_WATCH_EXTENDEDMODE_ORIGINAL in die Umgebung des
-    Child-Prozesses (Watcher-Fallback: stellt die Einstellung wiederher,
-    wenn die View abgestürzt/gedüllt wurde). Gibt den Popen-Prozess zurück.
+    The watcher exits automatically when the view dies
+    (via ACCESS_WATCH_PARENT_PID). If original_extendedmode is passed, it
+    ends up in the child process environment as ACCESS_WATCH_EXTENDEDMODE_ORIGINAL
+    (watcher fallback: restores the setting when the view crashed or was
+    killed). Returns the Popen process.
     """
     env = os.environ.copy()
     env["ACCESS_WATCH_PARENT_PID"] = str(os.getpid())
@@ -198,7 +198,7 @@ def start_watcher(original_extendedmode=None):
         )
         return proc
     except Exception as e:
-        print("[access_view] Watcher-Start fehlgeschlagen: %s" % e)
+        print("[access_view] Watcher start failed: %s" % e)
         return None
 
 
@@ -210,20 +210,20 @@ def main():
             shot_path = sys.argv[idx + 1]
 
     if shot_path is None:
-        # Normal-Modus:
-        # 1. Re-Nice zuerst (vor dem Watcher-Start, damit der Kind-Prozess
-        #    den neuen Wert erbt).
+        # Normal mode:
+        # 1. Re-nice first (before starting the watcher, so the child
+        #    process inherits the new value).
         _set_own_nice(0)
-        # 2. Originalwert des extendedmode lesen (Guard + Watcher-Fallback).
+        # 2. Read the original extendedmode (guard + watcher fallback).
         original_extendedmode = _get_setting("system.batterysaver.extendedmode")
         watcher_proc = start_watcher(original_extendedmode=original_extendedmode)
     else:
-        # --shot: kurzer Testlauf - kein Guard, kein Re-Nice.
+        # --shot: short test run - no guard, no re-nice.
         watcher_proc = start_watcher()
 
     pygame.init()
     screen = pygame.display.set_mode((W, H))
-    pygame.display.set_caption("Hermes Access Watch")
+    pygame.display.set_caption("Network Access Watch")
     clock = pygame.time.Clock()
 
     font_title = pygame.font.Font(None, 40)
@@ -233,15 +233,15 @@ def main():
     font_spec  = pygame.font.Font(None, 18)
     font_foot  = pygame.font.Font(None, 18)
 
-    # Layout-Konstanten
+    # Layout constants
     PANEL_TOP = 240
     PANEL_H   = 210
     LINE_H    = 22
     MAX_LINES = (PANEL_H - 12 - 8) // LINE_H
-    # Event-Zeilen: Zeitstempel (x=56) + Detail (x=DETAIL_X), Detail wird
-    # so abgeschnitten, dass es nicht die Panel-Rechteck-Right edge verlässt.
+    # Event lines: timestamp (x=56) + detail (x=DETAIL_X), the detail is
+    # truncated so it does not leave the panel right edge.
     DETAIL_X   = 190
-    # Panel rechte Kante = 40 + (W - 80) = W - 40 = 600
+    # Panel right edge = 40 + (W - 80) = W - 40 = 600
     MAX_DETAIL_W = (W - 40) - DETAIL_X - 10
 
     last_read = 0.0
@@ -250,7 +250,7 @@ def main():
     running = True
 
     def _on_signal(signum, frame):
-        """SIGTERM/SIGINT: sauberes Beenden (mit Restore der Einstellung)."""
+        """SIGTERM/SIGINT: clean exit (with restoring the setting)."""
         nonlocal running
         running = False
         try:
@@ -262,8 +262,8 @@ def main():
         signal.signal(signal.SIGTERM, _on_signal)
         signal.signal(signal.SIGINT, _on_signal)
 
-    # Der Guard unterdrückt den Extended-Sleep, während das Tool läuft.
-    # Im --shot-Modus bleibt er ab (Einstellungen werden nicht verändert).
+    # The guard suppresses the extended sleep while the tool is running.
+    # In --shot mode it stays off (settings are not changed).
     guard = suspend_guard() if shot_path is None else nullcontext()
 
     with guard:
@@ -273,15 +273,16 @@ def main():
                     if event.type == pygame.QUIT:
                         running = False
                     elif event.type == pygame.KEYDOWN:
-                        # Robust: jede Taste/Controller-Button beendet das Programm
-                        # (evmapy mappt den Controller auf Tastatur-Events).
+                        # Robust: any key / controller button quits the
+                        # program (evmapy maps the controller to keyboard
+                        # events).
                         running = False
                     elif event.type == pygame.JOYBUTTONDOWN:
                         running = False
 
                 tick += 1
 
-                # Status-Datei (max. alle 0,5 s) neu lesen
+                # Re-read the status file (at most every 0.5 s)
                 now = time.time()
                 if now - last_read > 0.5:
                     status, ssh_count, smb_count, events = parse_status_file(STATUS_FILE)
@@ -289,23 +290,23 @@ def main():
 
                 screen.fill(BG)
 
-                # --- dezente Hintergrundlinien ---
+                # --- subtle background lines ---
                 for i in range(0, W, 48):
                     pygame.draw.rect(screen, BG_SOFT, (i, 0, 2, H))
 
-                # --- Titel ---
-                title = font_title.render("Hermes Access Watch", True, TEXT)
+                # --- title ---
+                title = font_title.render("Network Access Watch", True, TEXT)
                 screen.blit(title, title.get_rect(center=(W // 2, 40)))
-                sub = font_sub.render("Zugriff auf Knulli (SSH / SMB / Dateien)", True, MUTED)
+                sub = font_sub.render("SSH / SMB / file access on Knulli", True, MUTED)
                 screen.blit(sub, sub.get_rect(center=(W // 2, 68)))
 
-                # --- Status ---
+                # --- status ---
                 status_color = STATUS_COLORS.get(status, STATUS_COLORS["IDLE"])
                 label = STATUS_LABELS.get(status, status)
                 status_text = font_status.render(label, True, status_color)
                 screen.blit(status_text, (60, 100))
 
-                # Pulsierender Aktivitäts-Indikator (rechts)
+                # Pulsing activity indicator (right)
                 active = status in ("SSH", "SMB", "BOTH")
                 pulse = 0.5 + 0.5 * math.sin(tick * 0.15)
                 ind_x, ind_y = W - 80, 118
@@ -321,22 +322,22 @@ def main():
                 else:
                     pygame.draw.circle(screen, (50, 60, 80), (ind_x, ind_y), 10)
 
-                # --- Zähler ---
-                ssh_line = font_label.render("SSH: %d Verbindung(en)" % ssh_count, True,
+                # --- counters ---
+                ssh_line = font_label.render("SSH: %d connection(s)" % ssh_count, True,
                                              RED if ssh_count else MUTED)
-                smb_line = font_label.render("SMB: %d Session(s)" % smb_count, True,
+                smb_line = font_label.render("SMB: %d session(s)" % smb_count, True,
                                              ORANGE if smb_count else MUTED)
                 screen.blit(ssh_line, (60, 170))
                 screen.blit(smb_line, (60, 198))
 
-                # --- Event-Liste ---
-                list_title = font_label.render("Letzte Zugriffe / Änderungen", True, ACCENT)
+                # --- event list ---
+                list_title = font_label.render("Recent access / changes", True, ACCENT)
                 screen.blit(list_title, (60, 222))
 
                 pygame.draw.rect(screen, PANEL, (40, PANEL_TOP, W - 80, PANEL_H),
                                  border_radius=8)
 
-                lines_to_show = list(events)[-MAX_LINES:][::-1]  # neueste oben
+                lines_to_show = list(events)[-MAX_LINES:][::-1]  # newest on top
                 for i, (ts, etype, detail) in enumerate(lines_to_show):
                     y = PANEL_TOP + 14 + i * LINE_H
                     color = EVENT_COLORS.get(etype, MUTED)
@@ -346,7 +347,7 @@ def main():
                     screen.blit(detail_text, (DETAIL_X, y))
 
                 # Footer
-                foot = font_foot.render("Taste / Controller-Button zum Beenden", True, DIM)
+                foot = font_foot.render("Press a key / controller button to quit", True, DIM)
                 screen.blit(foot, foot.get_rect(center=(W // 2, H - 22)))
 
                 pygame.display.flip()
@@ -354,10 +355,10 @@ def main():
 
                 if shot_path is not None:
                     pygame.image.save(screen, shot_path)
-                    print("[access_view] Screenshot gespeichert nach: %s" % shot_path)
+                    print("[access_view] Screenshot saved to: %s" % shot_path)
                     running = False
         finally:
-            # Watcher sauber beenden (er beendet sich auch selbst, wenn die View stirbt)
+            # Stop the watcher cleanly (it also exits on its own if the view dies)
             if watcher_proc is not None:
                 try:
                     watcher_proc.terminate()
@@ -368,7 +369,7 @@ def main():
                     except Exception:
                         pass
             pygame.quit()
-            # Der Guard beendet sich hiermit: Restore der originalen Einstellung.
+            # The guard exits here: restores the original setting.
 
 
 if __name__ == "__main__":
