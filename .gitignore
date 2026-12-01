@@ -1,0 +1,12 @@
+# Python
+__pycache__/
+*.pyc
+*.pyo
+
+# OS / Editor
+.DS_Store
+Thumbs.db
+
+# Lokale Test-Artefakte (Screenshots)
+*.png.bak
+shot*.png

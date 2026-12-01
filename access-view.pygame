@@ -1,0 +1,10 @@
+#!/usr/bin/env python3
+"""
+Menu-Eintrageintrag: ruft die Access-View-Logik aus /userdata/tools/access_view.py auf.
+
+Die eigentliche Logik lebt in /userdata/tools/access_view.py (einzige
+Quellstelle). Dieser Launcher ist absichtlich minimal und stabil.
+"""
+import runpy
+
+runpy.run_path("/userdata/tools/access_view.py", run_name="__main__")
