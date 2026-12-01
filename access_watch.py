@@ -187,6 +187,17 @@ class Watcher:
             print("Fehler beim Schreiben von %s: %s" % (STATUS_FILE, e))
 
 
+def _set_setting(key, value):
+    """Setzt eine Knulli-Einstellung via knulli-settings-set (best-effort)."""
+    try:
+        subprocess.run(["knulli-settings-set", key, value],
+                       capture_output=True, text=True, timeout=5)
+        return True
+    except Exception as e:
+        print("[access_watch] Settings setzen fehlgeschlagen: %s" % e)
+        return False
+
+
 def _parent_alive(pid):
     """Gibt True, wenn der Prozess mit der angegebenen PID noch lebt."""
     try:
@@ -205,12 +216,18 @@ def main():
     # Wenn der Watcher als Kind der View gestartet wurde, beendet er sich,
     # wenn die View stirbt (view-only: Watcher läuft nur, solange die View offen ist).
     parent_pid = os.environ.get("ACCESS_WATCH_PARENT_PID")
+    original_extendedmode = os.environ.get("ACCESS_WATCH_EXTENDEDMODE_ORIGINAL")
     w = Watcher()
     tick = 0
     print("[access_watch] gestartet, Status-Datei: %s" % STATUS_FILE)
     while True:
         if parent_pid is not None and not _parent_alive(parent_pid):
             print("[access_watch] View beendet, Watcher endet.")
+            if original_extendedmode:
+                # Fallback für Crash / kill: Die View stellt die Einstellung
+                # beim sauberen Beenden wiederher (suspend_guard). Wenn die View
+                # abgestürzt oder SIGKILL-t wurde, macht das hier.
+                _set_setting("system.batterysaver.extendedmode", original_extendedmode)
             break
         tick += 1
         w.update_ssh()
